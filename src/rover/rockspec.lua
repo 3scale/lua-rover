@@ -10,7 +10,7 @@ local tree = require('rover.tree')
 local _M = { }
 
 local function find_cached_rockspec(query)
-    local versions = manif.get_versions({query.name}, 'one')
+    local versions = manif.get_versions(query, 'one')
     local rockspec, err
     path.use_tree(tostring(tree))
 
