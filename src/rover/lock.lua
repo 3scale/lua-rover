@@ -12,7 +12,6 @@ local open = io.open
 local concat = table.concat
 local unpack = unpack
 
-local deps = require('luarocks.deps')
 local rover_rockspec = require('rover.rockspec')
 local queries = require("luarocks.queries")
 
@@ -146,12 +145,6 @@ function _M:add(dep)
     end
 end
 
-local function rockspec_mismatch(cache, rockspec)
-    local other = cache[rockspec.name]
-
-    return other.version ~= rockspec.version or other.source.hash ~= rockspec.source.hash
-end
-
 local function merge_groups(groups1, groups2)
     local unique = {}
 
@@ -172,46 +165,78 @@ local function merge_groups(groups1, groups2)
     return groups
 end
 
+local function expand_dependencies(dep, collected, probed, no_cache)
+    local name = dep.name
+    local entry = collected[name]
 
-local function expand_dependencies(dep, dependencies, no_cache)
-    local rockspec = rover_rockspec.find(dep, no_cache)
-    local groups = dep.groups
-    local existing = dependencies[rockspec.name]
-
-    if not existing then
-        -- TODO: would be better to introduce "dependency" class/object
-        dependencies[rockspec.name] = rockspec
-        rockspec.groups = groups
-    elseif rockspec_mismatch(dependencies, rockspec) then
-        error('cannot have two '  .. rockspec.name)
-    else
-        existing.groups = merge_groups(existing.groups, groups)
+    if not entry then
+        entry = { constraints = {}, groups = {} }
+        collected[name] = entry
     end
 
-    local matched, missing, _ = deps.match_deps(rockspec.dependencies.queries, rockspec.rocks_provided, nil, 'one')
-
-    for _, dep in pairs(matched) do
-        local query = queries.new(dep.name, nil, dep.version, false, "src|rockspec")
-        query.groups = groups
-        expand_dependencies(query, dependencies, no_cache)
+    for _, constraint in ipairs(dep.constraints) do
+        insert(entry.constraints, constraint)
     end
 
-    for _, dep in pairs(missing) do
-        local query = queries.new(dep.name, nil, dep.version, false, "src|rockspec")
-        query.groups = groups
-        expand_dependencies(query, dependencies, no_cache)
+    entry.groups = merge_groups(entry.groups, dep.groups or {})
+
+    if probed[name] then return end
+    probed[name] = true
+
+    local rockspec = assert(rover_rockspec.find(dep, no_cache))
+
+    for _, subdep in ipairs(rockspec.dependencies.queries) do
+        if not rockspec.rocks_provided[subdep.name] then
+            subdep.groups = dep.groups
+            expand_dependencies(subdep, collected, probed, no_cache)
+        end
     end
 end
 
+local function resolve_dependencies(name, entry)
+    local query = queries.new(name, nil, nil, false, "src|rockspec")
+    query.constraints = entry.constraints
+    query.arch.all = false
+
+    local rockspec, err = rover_rockspec.find(query)
+
+    if not rockspec then
+        error(format('cannot resolve %s: %s', name, err))
+    end
+
+    rockspec.groups = entry.groups
+
+    return rockspec
+end
+
+-- Rather than resolving each dependency query to a concrete version as soon
+-- as it's reached (which makes two differently-constrained branches collide
+-- when they land on different versions), we first walk the whole dependency
+-- graph collecting every constraint that applies to each package name
+-- (`collect`), then resolve each package once against the intersection of
+-- all of them (`resolve_dependencies`), picking the latest version that satisfies
+-- every constraint. Discovering a dependent's own sub-dependencies requires
+-- probing *a* rockspec matching its own constraint before the final version
+-- is known; this assumes that a package's dependency list doesn't change
+-- incompatibly between versions satisfying the same constraint.
 function _M:resolve(no_cache)
     local index = assert(self:index())
-    local dependencies = setmetatable({}, dependencies_mt)
+    local collected = {}
+    local probed = {}
+
+    no_cache = no_cache or {}
 
     for name,spec in pairs(index) do
         local query = queries.from_dep_string(name .. " " .. spec.version)
         query.groups = spec.groups
         query.arch.all = false
-        expand_dependencies(query, dependencies, no_cache or {})
+        expand_dependencies(query, collected, probed, no_cache)
+    end
+
+    local dependencies = setmetatable({}, dependencies_mt)
+
+    for name, entry in pairs(collected) do
+        dependencies[name] = resolve_dependencies(name, entry)
     end
 
     self.resolved = dependencies

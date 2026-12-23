@@ -1,6 +1,6 @@
 local fetch = require('luarocks.fetch')
 local search = require('luarocks.search')
-local deps = require('luarocks.deps')
+local vers = require('luarocks.core.vers')
 local manif = require('luarocks.manif')
 local path = require('luarocks.path')
 local dir = require('luarocks.dir')
@@ -10,14 +10,14 @@ local tree = require('rover.tree')
 local _M = { }
 
 local function find_cached_rockspec(query)
-    local versions = manif.get_versions({query.name}, 'one')
+    local versions = manif.get_versions(query, 'one')
     local rockspec, err
     path.use_tree(tostring(tree))
 
     for i=1, #versions do
-        local version = deps.parse_version(versions[i])
+        local version = vers.parse_version(versions[i])
 
-        if deps.match_constraints(version, query.constraints) then
+        if vers.match_constraints(version, query.constraints) then
             local file = tree.rockspec_file(query.name, versions[i])
             rockspec, err = fetch.load_local_rockspec(file, false)
             if rockspec then break end
